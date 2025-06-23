@@ -251,7 +251,7 @@ class BVHGenerator:
         return True
 
 
-    def add_motion_inbetween(self , prompt_text , insert_time=2):
+    def add_motion_inbetween(self , prompt_text , start_time = 6, end_time = 8 , filename='sample_between.bvh'):
             torch.cuda.empty_cache()
             gc.collect()
             combine = self.opt.combine
@@ -265,7 +265,7 @@ class BVHGenerator:
             with torch.no_grad():
                 with autocast():
                     print("🔍 Generating motion inbetween for prompt:", local_opt.text_prompt)
-                    joints = self.bvhconverter.convert('../web/mesh/public/sample0_repeat0_len196.bvh')
+                    joints = self.bvhconverter.convert(f'../web/mesh/public/{filename}')
                     print("step 1: done")
                     ric_features = joints_to_features(joints)
                     print("step 2: done")
@@ -277,12 +277,14 @@ class BVHGenerator:
                     print("step 4: done")
                     # Make these params later 
                     FPS = 20
-                    t_sec=insert_time # addtion at this second
+                    # t_sec=insert_time # addtion at this second
                     downsample_factor=5
-                    frame_index = int(t_sec * FPS)
-                    insert_frame = int(frame_index / downsample_factor)
+                    start_frame = int(start_time * FPS) // downsample_factor
+                    end_frame = int(end_time * FPS) // downsample_factor
 
-                    prompt_list = ["the person runs in forward direction",]
+                    print("start_frame:", start_frame, "end_frame:", end_frame)
+
+                    prompt_list = [prompt_text]
                     est_length = True
                     length_list = []
 
@@ -319,12 +321,12 @@ class BVHGenerator:
                     print("step 5: done")
                     # Extract parts from quantized
                     quantized_base = quantized[0, :]  # Shape: [L, 6]
-                    part1 = quantized_base[:insert_frame]        # Quantized before 10s
-                    part2 = quantized_base[insert_frame:]        # Quantized after 10s
+                    part1 = quantized_base[:start_frame]        # Quantized before 10s
+                    part2 = quantized_base[end_frame:]        # Quantized after 10s
 
 
                     motion_A = part1[:, 0]        # Last tokens before 10s
-                    motion_B = mids_1[0, : , 0]     # New motion to insert
+                    motion_B = mids_1[0, :(end_frame - start_frame) , 0]     # New motion to insert
                     motion_C = part2[:, 0]        # Tokens after 10s
                     # Calculate actual lengths
                     len_A = len(motion_A)
@@ -334,14 +336,15 @@ class BVHGenerator:
 
                     # Adjust half_token_length based on minimum available length
                     # half_token_length = min(24, len_A, len_B, len_C)
-                    # num_transition_token = 2
+                    num_transition_token = 2
                     # Prepare transition tokens
-                    tokens = -1 * torch.ones((2, 50), dtype=torch.long, device=self.opt.device)
+                    half_token_length = min(24, len(motion_A), len(motion_B), len(motion_C))
+                    tokens = -1 * torch.ones((2, half_token_length * 2 + num_transition_token), dtype=torch.long, device=self.opt.device)
                     # tokens = -1 * torch.ones((2, half_token_length*2 + num_transition_token), dtype=torch.long, device=self.opt.device)
 
-                    half_token_length = 24
-                    num_transition_token = 2
-                    motion_C = torch.nn.functional.pad(motion_C, (0, half_token_length - len(motion_C)), value=self.t2m_transformer.pad_id)
+                    # half_token_length = 24
+                    # num_transition_token = 2
+                    # motion_C = torch.nn.functional.pad(motion_C, (0, half_token_length - len(motion_C)), value=self.t2m_transformer.pad_id)
 
                     # === Transition 1: part1 (A) to mids (B) ===
                     tokens[0, :half_token_length] = motion_A[-half_token_length:]
@@ -366,12 +369,12 @@ class BVHGenerator:
 
                     transition2 = inpaint_index[1, inpainting_mask[1]].unsqueeze(-1)
                     transition2 = torch.nn.functional.pad(transition2, (0, 5), value=-1)
-
+                    print(pred_len)
                     # Construct final motion
                     final_motion = torch.cat([
                         part1,         # original motion up to 10s
                         transition1,   # transition: original → mids
-                        mids_1[0][:pred_len[0]],       # inserted new motion
+                        mids_1[0][:(end_frame - start_frame)],       # inserted new motion
                         transition2,   # transition: mids → original continuation
                         part2          # rest of original motion
                     ], dim=0).unsqueeze(0)  # Add batch dim
@@ -406,3 +409,228 @@ class BVHGenerator:
 
             return True
     
+    def add_motion_prefix(self, prompt_text, duration=2, filename='sample_prefix.bvh'):
+        torch.cuda.empty_cache()
+        gc.collect()
+        combine = self.opt.combine
+        if torch.cuda.is_available():
+            print(f"[GPU] Before Gen | Allocated: {torch.cuda.memory_allocated() / 1e6:.2f} MB | Cached: {torch.cuda.memory_reserved() / 1e6:.2f} MB")
+
+        local_opt = copy.copy(self.opt)
+        local_opt.text_prompt = prompt_text
+
+        with torch.no_grad():
+            with autocast():
+                print("🔍 Generating prefix motion for prompt:", local_opt.text_prompt)
+                joints = self.bvhconverter.convert(f'../web/mesh/public/{filename}')
+                print("step 1: done")
+                ric_features = joints_to_features(joints)
+                print("step 2: done")
+                mean = np.load(pjoin('checkpoints', self.opt.dataset_name, self.model_opt.vq_name, 'meta', 'mean.npy'))
+                std = np.load(pjoin('checkpoints', self.opt.dataset_name, self.model_opt.vq_name, 'meta', 'std.npy'))
+                normed_joints = (ric_features - mean) / std
+                ric_tensor = torch.from_numpy(normed_joints).float().unsqueeze(0).to(self.opt.device)
+                quantized, tokens = self.vq_model.encode(ric_tensor)
+                print("step 4: done")
+
+                FPS = 20
+                downsample_factor = 5
+                prefix_frames = int(duration * FPS) // downsample_factor
+                prompt_list = [prompt_text]
+
+                # === Generate prefix ===
+                text_embedding = self.t2m_transformer.encode_text(prompt_list)
+                pred_dis = self.length_estimator(text_embedding)
+                probs = F.softmax(pred_dis, dim=-1)
+                token_lens = Categorical(probs).sample()
+                m_length = token_lens * 4
+
+                captions = prompt_list
+                mids, pred_len = self.t2m_transformer.generate(
+                    captions, token_lens,
+                    timesteps=self.opt.time_steps,
+                    cond_scale=self.opt.cond_scale,
+                    temperature=self.opt.temperature,
+                    topk_filter_thres=self.opt.topkr,
+                    gsample=self.opt.gumbel_sample,
+                    is_predict_len=self.opt.motion_length == -1
+                )
+                token_lens = pred_len
+                m_length = token_lens * 4
+                mids_1 = self.res_model.generate(mids, captions, token_lens, temperature=1, cond_scale=5)
+                prefix_motion = self.vq_model.forward_decoder(mids_1)
+
+                print("step 5: done")
+
+                # === Transition tokens ===
+                quantized_base = quantized[0, :]
+                part_orig = quantized_base # entire original sequence
+                motion_A = mids_1[0, :prefix_frames, 0]  # generated
+                motion_B = part_orig[:,0] # original
+
+                half_token_length = min(24, len(motion_A), len(motion_B))
+                num_transition_token = 2
+                tokens = -1 * torch.ones((1, half_token_length * 2 + num_transition_token), dtype=torch.long, device=self.opt.device)
+
+                tokens[0, :half_token_length] = motion_A[-half_token_length:]
+                tokens[0, half_token_length:half_token_length + num_transition_token] = self.t2m_transformer.pad_id
+                tokens[0, half_token_length + num_transition_token:] = motion_B[:half_token_length]
+
+                tokens[tokens == -1] = self.t2m_transformer.pad_id
+                inpainting_mask = tokens == self.t2m_transformer.pad_id
+                inpaint_index = self.t2m_transformer.edit2(None, tokens)
+
+                transition = inpaint_index[0, inpainting_mask[0]].unsqueeze(-1)
+                transition = torch.nn.functional.pad(transition, (0, 5), value=-1)
+
+                # === Final Motion ===
+                final_motion = torch.cat([
+                    mids_1[0][:prefix_frames],      # prefix
+                    transition,     # transition to original
+                    part_orig       # original motion
+                ], dim=0).unsqueeze(0)
+
+                quantized = final_motion
+                pred_motions = self.vq_model.forward_decoder(quantized)
+                data = self.inv_transform(pred_motions.detach().cpu().numpy())
+
+                print("🔍 NUM DATA SAMPLES RETURNED:", len(data))
+
+        def export_bvh(k, joint_data):
+            length = m_length[k]
+            animation_path = pjoin(self.animation_dir, str(k))
+            joint_path = pjoin(self.joints_dir, str(k))
+            os.makedirs(animation_path, exist_ok=True)
+            os.makedirs(joint_path, exist_ok=True)
+            joint_data = joint_data if combine else joint_data[:length]
+            joint = recover_from_ric(torch.from_numpy(joint_data).float().pin_memory().to(self.opt.device), 22).cpu().numpy()
+            bvh_path = pjoin(animation_path, f"sample_prefix_ik.bvh")
+            self.converter.convert(joint, filename=bvh_path, iterations=50)
+            bvh_path = pjoin(animation_path, f"sample_prefix.bvh")
+            self.converter.convert(joint, filename=bvh_path, iterations=50, foot_ik=False)
+
+        threads = [threading.Thread(target=export_bvh, args=(k, joint_data)) for k, joint_data in enumerate(data)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        if torch.cuda.is_available():
+            print(f"[GPU] After Gen | Allocated: {torch.cuda.memory_allocated() / 1e6:.2f} MB | Cached: {torch.cuda.memory_reserved() / 1e6:.2f} MB")
+            torch.cuda.empty_cache()
+            gc.collect()
+
+        return True
+
+    def add_motion_suffix(self, prompt_text, duration=2 , filename='sample_suffix.bvh'):
+        torch.cuda.empty_cache()
+        gc.collect()
+        combine = self.opt.combine
+        if torch.cuda.is_available():
+            print(f"[GPU] Before Gen | Allocated: {torch.cuda.memory_allocated() / 1e6:.2f} MB | Cached: {torch.cuda.memory_reserved() / 1e6:.2f} MB")
+
+        local_opt = copy.copy(self.opt)
+        local_opt.text_prompt = prompt_text
+
+        with torch.no_grad():
+            with autocast():
+                print("🔍 Generating suffix motion for prompt:", local_opt.text_prompt)
+                joints = self.bvhconverter.convert(f'../web/mesh/public/{filename}')
+                print("step 1: done")
+                ric_features = joints_to_features(joints)
+                print("step 2: done")
+                mean = np.load(pjoin('checkpoints', self.opt.dataset_name, self.model_opt.vq_name, 'meta', 'mean.npy'))
+                std = np.load(pjoin('checkpoints', self.opt.dataset_name, self.model_opt.vq_name, 'meta', 'std.npy'))
+                normed_joints = (ric_features - mean) / std
+                ric_tensor = torch.from_numpy(normed_joints).float().unsqueeze(0).to(self.opt.device)
+                quantized, tokens = self.vq_model.encode(ric_tensor)
+                print("step 4: done")
+
+                FPS = 20
+                downsample_factor = 5
+                suffix_frames = int(duration * FPS) // downsample_factor
+                prompt_list = [prompt_text]
+
+                # === Generate suffix ===
+                text_embedding = self.t2m_transformer.encode_text(prompt_list)
+                pred_dis = self.length_estimator(text_embedding)
+                probs = F.softmax(pred_dis, dim=-1)
+                token_lens = Categorical(probs).sample()
+                m_length = token_lens * 4
+
+                captions = prompt_list
+                mids, pred_len = self.t2m_transformer.generate(
+                    captions, token_lens,
+                    timesteps=self.opt.time_steps,
+                    cond_scale=self.opt.cond_scale,
+                    temperature=self.opt.temperature,
+                    topk_filter_thres=self.opt.topkr,
+                    gsample=self.opt.gumbel_sample,
+                    is_predict_len=self.opt.motion_length == -1
+                )
+                token_lens = pred_len
+                m_length = token_lens * 4
+                mids_1 = self.res_model.generate(mids, captions, token_lens, temperature=1, cond_scale=5)
+                suffix_motion = self.vq_model.forward_decoder(mids_1)
+
+                print("step 5: done")
+
+                # === Transition tokens ===
+                quantized_base = quantized[0, :]
+                part_orig = quantized_base  # entire original sequence
+                motion_A = quantized[0, :, 0]  # original
+                motion_B = mids_1[0, :suffix_frames, 0]  # generated
+
+                half_token_length = min(24, len(motion_A), len(motion_B))
+                num_transition_token = 2
+                tokens = -1 * torch.ones((1, half_token_length * 2 + num_transition_token), dtype=torch.long, device=self.opt.device)
+
+                tokens[0, :half_token_length] = motion_A[-half_token_length:]
+                tokens[0, half_token_length:half_token_length + num_transition_token] = self.t2m_transformer.pad_id
+                tokens[0, half_token_length + num_transition_token:] = motion_B[:half_token_length]
+
+                tokens[tokens == -1] = self.t2m_transformer.pad_id
+                inpainting_mask = tokens == self.t2m_transformer.pad_id
+                inpaint_index = self.t2m_transformer.edit2(None, tokens)
+
+                transition = inpaint_index[0, inpainting_mask[0]].unsqueeze(-1)
+                transition = torch.nn.functional.pad(transition, (0, 5), value=-1)
+
+                # === Final Motion ===
+                final_motion = torch.cat([
+                    part_orig,     # original motion
+                    transition,    # transition
+                    mids_1[0][:suffix_frames]      # generated suffix
+                ], dim=0).unsqueeze(0)
+
+                quantized = final_motion
+                pred_motions = self.vq_model.forward_decoder(quantized)
+                data = self.inv_transform(pred_motions.detach().cpu().numpy())
+
+                print("🔍 NUM DATA SAMPLES RETURNED:", len(data))
+
+        def export_bvh(k, joint_data):
+            length = m_length[k]
+            animation_path = pjoin(self.animation_dir, str(k))
+            joint_path = pjoin(self.joints_dir, str(k))
+            os.makedirs(animation_path, exist_ok=True)
+            os.makedirs(joint_path, exist_ok=True)
+            joint_data = joint_data if combine else joint_data[:length]
+            joint = recover_from_ric(torch.from_numpy(joint_data).float().pin_memory().to(self.opt.device), 22).cpu().numpy()
+            bvh_path = pjoin(animation_path, f"sample_suffix_ik.bvh")
+            self.converter.convert(joint, filename=bvh_path, iterations=50)
+            bvh_path = pjoin(animation_path, f"sample_suffix.bvh")
+            self.converter.convert(joint, filename=bvh_path, iterations=50, foot_ik=False)
+
+        threads = [threading.Thread(target=export_bvh, args=(k, joint_data)) for k, joint_data in enumerate(data)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        if torch.cuda.is_available():
+            print(f"[GPU] After Gen | Allocated: {torch.cuda.memory_allocated() / 1e6:.2f} MB | Cached: {torch.cuda.memory_reserved() / 1e6:.2f} MB")
+            torch.cuda.empty_cache()
+            gc.collect()
+
+        return True

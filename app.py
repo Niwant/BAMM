@@ -93,12 +93,14 @@ def generate_motion(request=Body(...)):
 def add_motion_inbetween(request=Body(...)):
     print(request)
     text_prompt = "|".join(request['text_prompt'])
-    insert_time = request.get('insert_time', 2)
+    start_time = request.get('start_time', 2)
+    end_time = request.get('end_time', 4)
+    filename = request.get('filename', 'sample_between.bvh')
     print(text_prompt)
-    print("Insert Time:", insert_time)
+    # print("Insert Time:", insert_time)
     try:
         OUTPUT_DIR = "generation/generation_name_nopredlen/animations/0"
-        result = generator.add_motion_inbetween(text_prompt , insert_time)
+        result = generator.add_motion_inbetween(text_prompt , start_time, end_time , filename)
 
         if result is True:
             # ✅ Get only the latest .bvh file using max() on an iterator
@@ -109,6 +111,100 @@ def add_motion_inbetween(request=Body(...)):
                 default=None
             )
             latest_bvh = "generation/generation_name_nopredlen/animations/0/sample_between.bvh"
+            if latest_bvh:
+                NEW_BVH_DIR = "../web/mesh/public"
+                os.makedirs(NEW_BVH_DIR, exist_ok=True)
+                new_bvh_path = os.path.join(NEW_BVH_DIR, os.path.basename(latest_bvh))
+                shutil.copyfile(latest_bvh, new_bvh_path)
+
+                print(f"✅ Copied latest BVH: {os.path.basename(latest_bvh)}")
+                return {"success": True, "filenames": os.path.basename(latest_bvh)}
+            else:
+                return {
+                    "success": True,
+                    "message": "Motion generation successful, but no .bvh file found.",
+                    "bvh_file": None
+                }
+        else:
+            return {
+                "success": False,
+                "message": "Error running the script.",
+                "stderr": result.stderr
+            }
+
+    except Exception as e:
+        print("❌ INTERNAL SERVER ERROR:", str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/add-motion-prefix")
+def add_motion_prefix(request=Body(...)):
+    print(request)
+    text_prompt = "|".join(request['text_prompt'])
+    prefix_time = request.get('motion_length', 2)
+    filename = request.get('filename', 'sample_prefix.bvh')
+    print(text_prompt)
+    # print("Insert Time:", insert_time)
+    try:
+        OUTPUT_DIR = "generation/generation_name_nopredlen/animations/0"
+        result = generator.add_motion_prefix(text_prompt, prefix_time , filename)
+
+        if result is True:
+            # ✅ Get only the latest .bvh file using max() on an iterator
+            print("BVH SEARCH PATH:", OUTPUT_DIR)
+            latest_bvh = max(
+                glob.iglob(os.path.join(OUTPUT_DIR, "*.bvh")),
+                key=os.path.getmtime,
+                default=None
+            )
+            latest_bvh = "generation/generation_name_nopredlen/animations/0/sample_prefix.bvh"
+            if latest_bvh:
+                NEW_BVH_DIR = "../web/mesh/public"
+                os.makedirs(NEW_BVH_DIR, exist_ok=True)
+                new_bvh_path = os.path.join(NEW_BVH_DIR, os.path.basename(latest_bvh))
+                shutil.copyfile(latest_bvh, new_bvh_path)
+
+                print(f"✅ Copied latest BVH: {os.path.basename(latest_bvh)}")
+                return {"success": True, "filenames": os.path.basename(latest_bvh)}
+            else:
+                return {
+                    "success": True,
+                    "message": "Motion generation successful, but no .bvh file found.",
+                    "bvh_file": None
+                }
+        else:
+            return {
+                "success": False,
+                "message": "Error running the script.",
+                "stderr": result.stderr
+            }
+
+    except Exception as e:
+        print("❌ INTERNAL SERVER ERROR:", str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/add-motion-suffix")
+def add_motion_suffix(request=Body(...)):
+    print(request)
+    text_prompt = "|".join(request['text_prompt'])
+    suffix_time = request.get('motion_length', 2)
+    filename = request.get('filename', 'sample_suffix.bvh')
+    print(text_prompt)
+    # print("Insert Time:", insert_time)
+    try:
+        OUTPUT_DIR = "generation/generation_name_nopredlen/animations/0"
+        result = generator.add_motion_suffix(text_prompt, suffix_time, filename)
+
+        if result is True:
+            # ✅ Get only the latest .bvh file using max() on an iterator
+            print("BVH SEARCH PATH:", OUTPUT_DIR)
+            latest_bvh = max(
+                glob.iglob(os.path.join(OUTPUT_DIR, "*.bvh")),
+                key=os.path.getmtime,
+                default=None
+            )
+            latest_bvh = "generation/generation_name_nopredlen/animations/0/sample_suffix.bvh"
             if latest_bvh:
                 NEW_BVH_DIR = "../web/mesh/public"
                 os.makedirs(NEW_BVH_DIR, exist_ok=True)
