@@ -1,5 +1,5 @@
-from fastapi import FastAPI, Query, HTTPException, Body
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Query, HTTPException, Body, Request
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
@@ -12,7 +12,7 @@ import shutil
 
 from gen_t2m import BVHGenerator
 
-NGROK_AUTH_TOKEN = os.getenv("NGROK_AUTH" , "2y7NukFTBZaGLwKXMgKRGL6PllO_5NC6Lvzevtz6Z8QcU1Zmf")
+NGROK_AUTH_TOKEN = os.getenv("NGROK_AUTH" , "")
 APPLICATION_PORT = os.getenv("APPLICATION_PORT", 8080)
 
 @asynccontextmanager
@@ -21,6 +21,7 @@ async def lifespan(app: FastAPI):
     ngrok.set_auth_token(NGROK_AUTH_TOKEN)
     ngrok.forward(
         addr=APPLICATION_PORT,
+        domain="relaxing-guiding-sailfish.ngrok-free.app"
     )
     yield
     # logger.info("Tearing Down Ngrok Tunnel")
@@ -30,19 +31,62 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
-app.mount("/mesh/public", StaticFiles(directory="../web/mesh/public"), name="bvh_files")
-
+# Add CORS middleware FIRST (before other middleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["*" , "http://localhost:3000"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*", "ngrok-skip-browser-warning"],
     expose_headers=["ngrok-skip-browser-warning"]
 )
 
+# Add middleware to handle ngrok warning bypass
+@app.middleware("http")
+async def add_ngrok_header(request, call_next):
+    response = await call_next(request)
+    response.headers["ngrok-skip-browser-warning"] = "true"
+    return response
+
+# Custom static file handler with ngrok bypass
+@app.get("/mesh/public/{file_path:path}")
+async def serve_static_files(file_path: str, request: Request):
+    """Serve static files with ngrok warning bypass"""
+    file_location = f"../web/mesh/public/{file_path}"
+    if os.path.exists(file_location):
+        response = FileResponse(
+            file_location,
+            headers={"ngrok-skip-browser-warning": "true"}
+        )
+        return response
+    else:
+        raise HTTPException(status_code=404, detail="File not found")
+
+# Root redirect to handle ngrok warning
+@app.get("/")
+async def root():
+    return RedirectResponse(url="/?ngrok-skip-browser-warning=true")
+
+app.mount("/mesh/public", StaticFiles(directory="../web/mesh/public"), name="bvh_files")
+
 generator = BVHGenerator()
 
+# Handle preflight OPTIONS requests for CORS
+@app.options("/generate-motion")
+async def options_generate_motion():
+    return {"message": "OK"}
+
+@app.options("/add-motion-inbetween")
+async def options_add_motion_inbetween():
+    return {"message": "OK"}
+
+@app.options("/add-motion-prefix")
+async def options_add_motion_prefix():
+    return {"message": "OK"}
+
+@app.options("/add-motion-suffix")
+async def options_add_motion_suffix():
+    return {"message": "OK"}
 
 @app.post("/generate-motion")
 def generate_motion(request=Body(...)):
